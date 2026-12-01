@@ -74,6 +74,49 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashReporter()
+        try {
+            initUi()
+        } catch (t: Throwable) {
+            showCrash(android.util.Log.getStackTraceString(t))
+            return
+        }
+        showSavedCrash()
+    }
+
+    private fun installCrashReporter() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { th, e ->
+            try {
+                getSharedPreferences("svm", MODE_PRIVATE).edit().putString("crash", android.util.Log.getStackTraceString(e)).commit()
+            } catch (x: Throwable) { }
+            prev?.uncaughtException(th, e)
+        }
+    }
+
+    private fun showSavedCrash() {
+        val sp = getSharedPreferences("svm", MODE_PRIVATE)
+        val c = sp.getString("crash", null) ?: return
+        sp.edit().remove("crash").apply()
+        showCrash(c)
+    }
+
+    private fun showCrash(text: String) {
+        val tv = TextView(this)
+        tv.text = text.take(3500)
+        tv.textSize = 11f
+        tv.setTextIsSelectable(true)
+        tv.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Error report - please screenshot / 오류 내용을 캡처해 주세요")
+            .setView(sv)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun initUi() {
         Lang.init(this)
         o.lyricPos = Cfg.defaultLyricPos(o.lyricStyle, o.sizeKey)
 
@@ -260,9 +303,11 @@ class MainActivity : Activity() {
             val key = Cfg.sizeKeys[i]
             if (key != o.sizeKey) {
                 o.sizeKey = key
+                val m = (if (o.showBars) 1 else 0) or (if (o.vu) 2 else 0) or (if (o.spk) 4 else 0)
                 o.resetFx()
                 posSeek.progress = (Cfg.defaultLyricPos(o.lyricStyle, key) * 100).toInt()
                 preview.refresh()
+                if (m != 0 && preview.rawImage() != null) preview.autoFind(m)
             }
         }
         spinner(T("막대 색", "Bar colors"), Cfg.paletteNames, 0) { i ->
@@ -273,28 +318,37 @@ class MainActivity : Activity() {
             }
         }
         barsSeek = seek(T("막대 개수", "Number of bars"), 4, 32, o.bars, { it.toString() }) { v -> o.bars = v }
-        cbBars = check(T("막대 스펙트럼 표시", "Show spectrum bars"), o.showBars) { o.showBars = it }
+        cbBars = check(T("막대 스펙트럼 표시 (켜면 자동으로 찾아 놓습니다)", "Show spectrum bars (turning on finds them automatically)"), o.showBars) {
+            o.showBars = it
+            if (it && o.quad == null && preview.rawImage() != null) preview.autoFind(1)
+        }
         seek(T("이미지 위치", "Image position"), 0, 100, 50, { "$it%" }) { v -> o.offset = v / 100f }
         check(T("원래 있던 막대를 어둡게 가리기", "Darken the original bars in the photo"), o.erase) { o.erase = it }
         check(T("킥(박자)에 화면 번쩍임", "Flash the screen on the kick (beat)"), o.flash) { o.flash = it }
 
         heading(T("3. 효과 (VU 미터 · 스피커)", "3. Effects (VU meters · speaker)"))
-        cbVu = check(T("VU 미터 바늘이 음악에 맞춰 움직이기 (왼쪽=저음, 오른쪽=고음)", "VU meter needles move with the music (left = bass, right = highs)"), o.vu) { o.vu = it }
-        cbSpk = check(T("스피커 콘이 베이스/킥에 맞춰 울리기", "Speaker cone pulses with bass/kick"), o.spk) { o.spk = it }
+        cbVu = check(T("VU 미터 바늘이 음악에 맞춰 움직이기 (왼쪽=저음, 오른쪽=고음)", "VU meter needles move with the music (left = bass, right = highs)"), o.vu) {
+            o.vu = it
+            if (it && o.vuQ.all { q -> q == null } && preview.rawImage() != null) preview.autoFind(2)
+        }
+        cbSpk = check(T("스피커 콘이 베이스/킥에 맞춰 울리기", "Speaker cone pulses with bass/kick"), o.spk) {
+            o.spk = it
+            if (it && o.spkGeo == null && preview.rawImage() != null) preview.autoFind(4)
+        }
         seek(T("스피커 세기", "Speaker strength"), 0, 100, (o.spkAmt * 100).toInt(), { "$it%" }) { v -> o.spkAmt = v / 100f }
-        label(T("기본 위치는 세로 랙 사진 기준입니다. 다른 사진은 아래 '위치 맞추기'로 점을 끌어 맞추세요.", "Default positions fit the portrait rack photo. For other photos, drag the dots in 'Align areas' below."))
+        label(T("처음에는 아무것도 표시되지 않습니다. 위 체크를 켜거나 아래 '찾기' 버튼을 누르면 사진에서 자동으로 찾아 놓습니다.", "Nothing is shown at first. Turn a checkbox on or press a 'Find' button below and it is located on the photo automatically."))
 
         heading(T("4. 위치 맞추기", "4. Align areas"))
-        label(T("미리보기의 점을 끌어 맞춥니다. 노란 점 = 막대 모서리, 하늘색 점 = VU 창 모서리(자유롭게 기울이기 가능), 주황 점 = 스피커 중심(안쪽 점) / 크기(바깥 점). 끄는 동안 원본 사진·격자선·확대경이 나타납니다. 점이 아닌 안쪽을 끌면 통째로 이동, 막대가 켜져 있으면 빈 곳을 끌어 새 사각형을 만들 수 있습니다.", "Drag the dots in the preview to fit. Yellow = bar corners, cyan = VU window corners (can be freely skewed), orange = speaker center (inner dot) / size (outer dot). While dragging, the original photo, grid and a magnifier appear. Drag inside a shape to move it as a whole; with bars shown, dragging an empty spot draws a new rectangle."))
-        button(T("사진에서 자동으로 찾기 (막대 · VU · 스피커)", "Find from photo (bars, VU, speaker)")) { preview.autoFind() }
+        label(T("미리보기의 점을 끌어 맞춥니다. 노란 점 = 막대 모서리, 하늘색 점 = VU 창 모서리(자유롭게 기울이기 가능), 주황 점 = 스피커 중심(안쪽 점) / 크기(바깥 점). 끄는 동안 원본 사진·격자선·확대경이 나타납니다. 점이 아닌 안쪽을 끌면 통째로 이동합니다. 빈 곳을 문지르면 화면이 스크롤됩니다.", "Drag the dots in the preview to fit. Yellow = bar corners, cyan = VU window corners (can be freely skewed), orange = speaker center (inner dot) / size (outer dot). While dragging, the original photo, grid and a magnifier appear. Drag inside a shape to move it as a whole. Swiping an empty spot scrolls the page."))
+        button(T("스펙트럼 막대 찾기", "Find spectrum bars")) { preview.autoFind(1) }
+        button(T("VU 미터 찾기", "Find VU meters")) { preview.autoFind(2) }
+        button(T("스피커 찾기", "Find speakers")) { preview.autoFind(4) }
+        button(T("자동 찾은 위치로 되돌리기 (켜져 있는 것만)", "Back to the auto-found position (shown items only)")) { preview.resetToAuto() }
+        button(T("화면 지우기 (막대·VU·스피커 모두 끄기)", "Clear screen (hide bars, VU, speakers)")) { preview.clearAll() }
         button(T("스피커 추가", "Add speaker")) { preview.addSpeaker() }
         button(T("마지막 스피커 지우기", "Remove last speaker")) { preview.removeSpeaker() }
         button(T("VU 추가", "Add VU")) { preview.addVu() }
         button(T("마지막 VU 지우기", "Remove last VU")) { preview.removeVu() }
-        button(T("모든 영역 초기화", "Reset all areas")) {
-            o.resetFx()
-            preview.refresh()
-        }
         check(T("정렬 보기 (원본 사진 + 격자선)", "Alignment view (original photo + grid)"), false) { preview.setGuide(it) }
         spinner(
             T("미세 조정 대상", "Fine-tune target"),
@@ -450,11 +504,16 @@ class MainActivity : Activity() {
                         val key = if (ar < 0.8f) "portrait" else if (ar > 1.25f) "landscape" else "square"
                         o.sizeKey = key
                         o.resetFx()
+                        o.showBars = false
+                        o.vu = false
+                        o.spk = false
+                        cbBars.isChecked = false
+                        cbVu.isChecked = false
+                        cbSpk.isChecked = false
                         sizeSpinner.setSelection(Cfg.sizeKeys.indexOf(key))
                         posSeek.progress = (Cfg.defaultLyricPos(o.lyricStyle, key) * 100).toInt()
                     }
                     preview.setImage(bmp, title)
-                    if (fresh) preview.autoFind()
                 }
             } catch (e: Throwable) {
                 runOnUiThread { Toast.makeText(this@MainActivity, T("이미지를 열 수 없습니다: ", "Cannot open the image: ") + e.message, Toast.LENGTH_LONG).show() }

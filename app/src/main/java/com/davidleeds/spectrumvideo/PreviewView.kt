@@ -155,11 +155,18 @@ class PreviewView(context: Context, private val o: Options) : View(context) {
 
     var onMessage: ((String?) -> Unit)? = null
 
-    /** Detect bars / VU windows / speaker drivers on the photo and place them. */
-    fun autoFind() {
+    private var det: RackDetect.Result? = null
+
+    /** Detect on the photo and place only the parts in [mask] (1 = bars, 2 = VU, 4 = speaker). */
+    fun autoFind(mask: Int = 7) {
         val src = raw
         if (src == null) {
             onMessage?.invoke(T("먼저 배경 이미지를 선택하세요.", "Choose a background image first."))
+            return
+        }
+        val cached = det
+        if (cached != null) {
+            applyFound(src, cached, mask)
             return
         }
         onMessage?.invoke(T("사진을 분석하는 중…", "Analyzing the photo…"))
@@ -169,11 +176,34 @@ class PreviewView(context: Context, private val o: Options) : View(context) {
             } catch (e: Throwable) {
                 null
             }
-            post { applyFound(src, r) }
+            post {
+                if (raw === src) det = r
+                applyFound(src, r, mask)
+            }
         }.start()
     }
 
-    private fun applyFound(src: Bitmap, r: RackDetect.Result?) {
+    /** Put back the automatic positions of everything that is currently switched on. */
+    fun resetToAuto() {
+        val m = (if (o.showBars) 1 else 0) or (if (o.vu) 2 else 0) or (if (o.spk) 4 else 0)
+        if (m == 0) {
+            onMessage?.invoke(T("표시된 것이 없습니다.", "Nothing is shown."))
+            return
+        }
+        autoFind(m)
+    }
+
+    /** Remove every mark (bars, VU, speaker) from the picture. */
+    fun clearAll() {
+        o.resetFx()
+        o.showBars = false
+        o.vu = false
+        o.spk = false
+        refresh()
+        onMessage?.invoke(T("모두 지웠습니다.", "Everything cleared."))
+    }
+
+    private fun applyFound(src: Bitmap, r: RackDetect.Result?, mask: Int) {
         val ls = logicalSize()
         if (r == null) {
             onMessage?.invoke(T("찾지 못했습니다. 미리보기의 점을 끌어 직접 맞추세요.", "Nothing found. Drag the dots in the preview to place them by hand."))
@@ -185,45 +215,51 @@ class PreviewView(context: Context, private val o: Options) : View(context) {
         val oy = (src.height * sc - ls.second) * off
         fun mp(x: Float, y: Float) = PointF((x * sc - ox).coerceIn(0f, ls.first.toFloat()), (y * sc - oy).coerceIn(0f, ls.second.toFloat()))
         val found = ArrayList<String>()
+        val missing = ArrayList<String>()
         var small = false
-        val bq = r.bars
-        if (bq != null) {
-            o.quad = Array(4) { mp(bq[it].x, bq[it].y) }
+        if (mask and 1 != 0) {
+            val bq = r.bars
+            if (bq != null) {
+                o.quad = Array(4) { mp(bq[it].x, bq[it].y) }
+                found.add(T("막대", "bars"))
+            } else {
+                val bw = ls.first * 0.30f
+                val bh = ls.second * 0.09f
+                val cx = ls.first / 2f
+                val cy = ls.second * 0.5f
+                o.quad = arrayOf(PointF(cx - bw / 2, cy - bh / 2), PointF(cx + bw / 2, cy - bh / 2), PointF(cx + bw / 2, cy + bh / 2), PointF(cx - bw / 2, cy + bh / 2))
+                small = true
+            }
             o.showBars = true
-            found.add(T("막대", "bars"))
-        } else {
-            val bw = ls.first * 0.30f
-            val bh = ls.second * 0.09f
-            val cx = ls.first / 2f
-            val cy = ls.second * 0.5f
-            o.quad = arrayOf(PointF(cx - bw / 2, cy - bh / 2), PointF(cx + bw / 2, cy - bh / 2), PointF(cx + bw / 2, cy + bh / 2), PointF(cx - bw / 2, cy + bh / 2))
-            o.showBars = true
-            small = true
         }
-        if (r.vus.size >= 2) {
-            o.vuQ.clear()
-            for (v in r.vus) o.vuQ.add(Array(4) { mp(v[it].x, v[it].y) })
-            o.vu = true
-            found.add("VU x" + r.vus.size)
-        } else {
-            o.vuQ.clear(); o.vuQ.add(null); o.vuQ.add(null)
-            o.vu = false
+        if (mask and 2 != 0) {
+            if (r.vus.size >= 2) {
+                o.vuQ.clear()
+                for (v in r.vus) o.vuQ.add(Array(4) { mp(v[it].x, v[it].y) })
+                o.vu = true
+                found.add("VU x" + r.vus.size)
+            } else {
+                missing.add("VU")
+                o.vu = false
+            }
         }
-        if (r.spks.isEmpty()) {
-            o.spkGeo = null
-            o.spkMore.clear()
-            o.spk = false
-        }
-        if (r.spks.isNotEmpty()) {
-            val gs = r.spks.map { val c = mp(it[0], it[1]); floatArrayOf(c.x, c.y, max(12f, it[2] * sc)) }
-            o.spkGeo = gs[0]
-            o.spkMore.clear()
-            o.spkMore.addAll(gs.drop(1))
-            o.spk = true
-            found.add(T("스피커", "speaker") + (if (gs.size > 1) " x" + gs.size else ""))
+        if (mask and 4 != 0) {
+            if (r.spks.isNotEmpty()) {
+                val gs = r.spks.map { val c = mp(it[0], it[1]); floatArrayOf(c.x, c.y, max(12f, it[2] * sc)) }
+                o.spkGeo = gs[0]
+                o.spkMore.clear()
+                o.spkMore.addAll(gs.drop(1))
+                o.spk = true
+                found.add(T("스피커", "speaker") + (if (gs.size > 1) " x" + gs.size else ""))
+            } else {
+                missing.add(T("스피커", "speaker"))
+                o.spk = false
+            }
         }
         refresh()
-        var msg = if (found.isEmpty()) T("찾지 못했습니다. 미리보기의 점을 끌어 직접 맞추세요.", "Nothing found. Drag the dots in the preview to place them by hand.") else T("찾은 것: ", "Found: ") + found.joinToString(", ") + T(". 위치가 조금 어긋나면 점을 끌어 고치세요.", ". If a position is slightly off, drag the dots to fix it.")
+        var msg = ""
+        if (found.isNotEmpty()) msg += T("찾은 것: ", "Found: ") + found.joinToString(", ") + T(". 어긋나면 점을 끌어 고치세요.", ". If off, drag the dots to fix it.")
+        if (missing.isNotEmpty()) msg += (if (msg.isEmpty()) "" else " ") + missing.joinToString(", ") + T("은(는) 사진에서 찾지 못했습니다.", " not found in the photo.")
         if (small) msg += T(" 막대 위치는 못 찾아 작은 사각형을 놓았습니다. 점을 끌어 스펙트럼 창에 맞추세요.", " Bars not found - a small rectangle was placed. Drag its dots onto the spectrum window.")
         onMessage?.invoke(msg)
     }
@@ -286,6 +322,7 @@ class PreviewView(context: Context, private val o: Options) : View(context) {
 
     fun setImage(bmp: Bitmap?, songTitle: String) {
         raw = bmp
+        det = null
         if (songTitle.isNotEmpty()) title = songTitle
         refresh()
     }
@@ -461,7 +498,7 @@ class PreviewView(context: Context, private val o: Options) : View(context) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (scene == null || !isEnabled || playBmp != null) return true
+        if (scene == null || !isEnabled || playBmp != null) return false
         computeDest()
         val ls = logicalSize()
         val sc = scale()
@@ -469,7 +506,6 @@ class PreviewView(context: Context, private val o: Options) : View(context) {
         val ly = ((e.y - dest.top) / sc).coerceIn(0f, ls.second.toFloat())
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
                 dKind = 0
                 var best = 70f / sc
                 for (id in objs().reversed()) {
@@ -493,7 +529,8 @@ class PreviewView(context: Context, private val o: Options) : View(context) {
                         }
                     }
                 }
-                if (dKind == 0 && o.showBars) dKind = 3
+                if (dKind == 0) return false   // empty spot: let the page scroll
+                parent?.requestDisallowInterceptTouchEvent(true)
                 if (dKind == 1) {
                     val p = ptsOf(dObj)[dIdx]
                     hx0 = p.x

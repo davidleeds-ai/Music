@@ -30,7 +30,7 @@ class Options {
     var flash = false
     var fast = true
     var offset = 0.5f
-    var showBars = true
+    var showBars = false
     var vu = false
     var spk = false
     var spkAmt = 0.8f

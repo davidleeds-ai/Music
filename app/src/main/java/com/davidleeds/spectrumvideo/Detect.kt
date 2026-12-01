@@ -249,7 +249,7 @@ object RackDetect {
         val spks = detectSpeakers(yy, w, h, inv, barsBox, cand.take(2).map { it.bb }).filter {
             val x = it[0]; val y = it[1]; val r = it[2]
             r >= iw * 0.045f && r <= iw * 0.25f && x - r >= 0f && x + r <= iw && y - r >= 0f && y + r <= ih
-        }
+        }.take(3)
         return Result(barsQuad, vus, spks)
     }
 
